@@ -3,13 +3,18 @@ import base64
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
 from shorlint import keys, report
 from shorlint.cli import main
-from shorlint.scanner import scan, scan_text
+from shorlint.rules import PREFILTER
+from shorlint.scanner import scan, scan_paths, scan_text
+
+CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
+EXPECT = re.compile(r"\s*(?:#|//)\s*expect:\s*(.*)$")
 
 RSA_CERT = """-----BEGIN CERTIFICATE-----
 MIICmjCCAYICCQCDbIy0k7uy6zANBgkqhkiG9w0BAQsFADAPMQ0wCwYDVQQDDAR0
@@ -173,6 +178,48 @@ class RuleTests(unittest.TestCase):
     def test_line_and_column(self):
         f = scan_text("x = 1\n  k = RSA.generate(2048)")[0]
         self.assertEqual((f.line, f.column), (2, 7))
+
+
+class CorpusTests(unittest.TestCase):
+    """Labelled files: a trailing `expect: LABEL/kind` comment marks every line that must be
+    reported, and every other line must stay silent."""
+
+    def load(self, name):
+        expected, lines = {}, []
+        with open(os.path.join(CORPUS, name), encoding="utf-8") as fh:
+            for number, line in enumerate(fh.read().splitlines(), 1):
+                m = EXPECT.search(line)
+                if m:
+                    expected[number] = sorted(x.strip() for x in m.group(1).split(","))
+                    line = line[:m.start()]
+                lines.append(line)
+        return expected, lines
+
+    def test_corpus(self):
+        names = sorted(os.listdir(CORPUS))
+        self.assertGreaterEqual(len(names), 9)
+        total = 0
+        for name in names:
+            expected, lines = self.load(name)
+            got = {}
+            for f in scan_text("\n".join(lines), "src/" + name):
+                got.setdefault(f.line, []).append("%s/%s" % (f.label, f.kind))
+            got = {k: sorted(v) for k, v in got.items()}
+            for number in sorted(set(expected) | set(got)):
+                with self.subTest(file=name, line=number, text=lines[number - 1].strip()):
+                    self.assertEqual(got.get(number, []), expected.get(number, []))
+            total += len(expected)
+        self.assertGreaterEqual(total, 45)
+
+    def test_prefilter_lets_every_expected_line_through(self):
+        for name in sorted(os.listdir(CORPUS)):
+            expected, lines = self.load(name)
+            for number in expected:
+                with self.subTest(file=name, line=number):
+                    self.assertTrue(PREFILTER.search(lines[number - 1]))
+        for text, _ in RuleTests.CASES:
+            with self.subTest(text=text):
+                self.assertTrue(PREFILTER.search(text))
 
 
 class KindTests(unittest.TestCase):
@@ -444,6 +491,33 @@ class TreeTests(unittest.TestCase):
         code, _, err = self.run_cli("scan", "file:///nonexistent/repo.git")
         self.assertEqual(code, 2)
         self.assertIn("git clone failed", err)
+
+    def test_several_paths(self):
+        self.write("tests/helper.py", "k = RSA.generate(2048)\n")
+        here = os.getcwd()
+        os.chdir(self.root)
+        try:
+            result = scan_paths(["src/app.py", "certs", "tests/helper.py"])
+            self.assertEqual(sorted((f.path, f.label, f.scope) for f in result.findings), [
+                ("certs/server.pem", "RSA-2048", "prod"),
+                ("src/app.py", "ECDSA", "prod"),
+                ("src/app.py", "RSA-2048", "prod"),
+                ("tests/helper.py", "RSA-2048", "test")])
+            self.assertEqual(result.files_scanned, 3)
+            kept = scan_paths(["src/app.py", "tests/helper.py"], skip_tests=True)
+            self.assertEqual({f.path for f in kept.findings}, {"src/app.py"})
+            self.assertEqual(self.run_cli("scan", "src/pq.go", "docs", "--fail-on", "hndl")[0], 0)
+            self.assertEqual(self.run_cli("scan", "src/pq.go", "src/kex.go",
+                                          "--fail-on", "hndl")[0], 1)
+            self.assertEqual(self.run_cli("scan", "src", "nope")[0], 2)
+            self.assertEqual(self.run_cli("scan", "src", "https://example.invalid/x.git")[0], 2)
+        finally:
+            os.chdir(here)
+
+    def test_block_comments(self):
+        text = "/*\n rsa.GenerateKey(rand.Reader, 1024)\n*/\nk, _ := rsa.GenerateKey(r, 2048)\n"
+        self.assertEqual([(f.line, f.label) for f in scan_text(text, "a.go")], [(4, "RSA-2048")])
+        self.assertEqual(len(scan_text(text, "a.go", include_comments=True)), 2)
 
     def test_clean_tree(self):
         with tempfile.TemporaryDirectory() as empty:

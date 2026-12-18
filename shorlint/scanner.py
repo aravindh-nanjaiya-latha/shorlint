@@ -172,6 +172,9 @@ _IMPORT_LINE = re.compile(
     r"|(?:const|let|var)\s[^=]*=\s*require\()")
 # What follows a type name when it is being called: Name(...), Name.method(...), a::b::new(...)
 _CALL_AFTER = re.compile(r"(?:\s*(?:\.|::)\s*\w+|\w+)*\s*\(")
+_C_LIKE = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".java", ".kt", ".kts", ".js", ".jsx",
+           ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".cs", ".swift", ".php", ".scala", ".m",
+           ".mm", ".dart", ".css", ".scss")
 _DOCSTRING_OPEN = re.compile(r"\s*[rRbBuU]{0,2}(\"\"\"|''')")
 
 
@@ -190,6 +193,21 @@ def _python_docstring_lines(lines: List[str]) -> Set[int]:
             inside.add(i)
             if line.count(m.group(1)) % 2 == 1:
                 closing = m.group(1)
+    return inside
+
+
+def _block_comment_lines(lines: List[str]) -> Set[int]:
+    """Indexes of lines inside a /* ... */ block that starts at the beginning of a line."""
+    inside: Set[int] = set()
+    open_block = False
+    for i, line in enumerate(lines):
+        if open_block:
+            inside.add(i)
+            if "*/" in line:
+                open_block = False
+        elif line.lstrip().startswith("/*") and "*/" not in line:
+            inside.add(i)
+            open_block = True
     return inside
 
 
@@ -289,8 +307,12 @@ def scan_text(text: str, path: str = "<text>", keys_only: bool = False,
         return []
     floor = CONFIDENCE_RANK[min_confidence]
     scope = "test" if is_test_path(path) else "prod"
-    docstring = (_python_docstring_lines(lines)
-                 if path.endswith((".py", ".pyi")) and not include_comments else set())
+    docstring: Set[int] = set()
+    if not include_comments:
+        if path.endswith((".py", ".pyi")):
+            docstring = _python_docstring_lines(lines)
+        elif path.lower().endswith(_C_LIKE):
+            docstring = _block_comment_lines(lines)
     findings: List[Finding] = []
     skip: Set[int] = set()      # lines the key-method inference must not look at
     for i, line in enumerate(lines):
@@ -409,3 +431,24 @@ def scan(root: str, use_git: bool = True, excludes: Iterable[str] = (),
         findings.extend(got)
     findings.sort(key=lambda f: (f.path, f.line, f.algorithm))
     return ScanResult(root, findings, scanned, skipped)
+
+
+def scan_paths(paths: List[str], skip_tests: bool = False, **options) -> ScanResult:
+    """Scan several files or directories; paths in the result are relative to the cwd."""
+    if len(paths) == 1:
+        return scan(paths[0], skip_tests=skip_tests, **options)
+    root = os.getcwd()
+    merged = ScanResult(root, [], 0, 0)
+    for path in paths:
+        part = scan(path, **options)
+        prefix = os.path.relpath(part.root, root).replace(os.sep, "/")
+        for f in part.findings:
+            if prefix != ".":
+                f.path = prefix + "/" + f.path
+            f.scope = "test" if is_test_path(f.path) else "prod"
+        merged.findings += [f for f in part.findings
+                            if not (skip_tests and f.scope == "test")]
+        merged.files_scanned += part.files_scanned
+        merged.files_skipped += part.files_skipped
+    merged.findings.sort(key=lambda f: (f.path, f.line, f.algorithm))
+    return merged

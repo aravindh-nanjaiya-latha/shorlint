@@ -79,6 +79,7 @@ _CURVES = {
     "es512": "P-521",
     "p224": "P-224", "secp224r1": "P-224", "224": "P-224",
     "secp256k1": "secp256k1", "k256": "secp256k1", "es256k": "secp256k1",
+    "nist256p": "P-256", "nist384p": "P-384", "nist521p": "P-521",
 }
 _DILITHIUM = {"2": "44", "3": "65", "5": "87"}
 
@@ -102,16 +103,20 @@ class Rule:
     regex: "re.Pattern[str]"
     sized: bool = False     # look for a key size / curve on this and the next few lines
     kind: str = "call"      # call | name | import | config | mention
+    param: Optional[str] = None   # fixed parameter when the pattern implies one
 
 
 # Rules that match a type or class name: a real use only when followed by a call.
 _NAME_RULES = {"py-eddsa", "py-x25519", "rust-rsa", "rust-ec-crate", "rust-ed25519",
                "rust-x25519", "dotnet-rsa", "dotnet-ecdsa", "dotnet-ecdh", "dotnet-dsa",
-               "ruby-rsa", "ruby-ec", "ruby-dsa", "ruby-dh"}
+               "ruby-rsa", "ruby-ec", "ruby-dsa", "ruby-dh",
+               "swift-ec-sign", "swift-ec-kex", "swift-curve25519-sign",
+               "swift-curve25519-kex", "bc-rsa", "bc-ec", "bc-ecdsa", "bc-ecdh", "bc-eddsa",
+               "bc-x25519", "py-nacl-sign", "py-nacl-box"}
 
 
 def _r(rid: str, algo: str, conf: str, pattern: str, sized: bool = False,
-       flags: int = 0) -> Rule:
+       flags: int = 0, param: Optional[str] = None) -> Rule:
     if rid in _NAME_RULES:
         kind = "name"
     elif rid.startswith("go-import-"):
@@ -120,7 +125,7 @@ def _r(rid: str, algo: str, conf: str, pattern: str, sized: bool = False,
         kind = "mention"
     else:
         kind = "call" if conf == HIGH else "config"
-    return Rule(rid, algo, conf, re.compile(pattern, flags), sized, kind)
+    return Rule(rid, algo, conf, re.compile(pattern, flags), sized, kind, param)
 
 
 I = re.I
@@ -261,6 +266,84 @@ RULES: List[Rule] = [
     _r("ssh-kex-dh", "dh", MEDIUM, r"(?<![\w-])diffie-hellman-group[\w-]+"),
     _r("ssh-kex-ecdh", "ecdh", MEDIUM, r"(?<![\w-])ecdh-sha2-(nistp(?:256|384|521))\b"),
     _r("ssh-kex-x25519", "x25519", MEDIUM, r"(?<![\w-])curve25519-sha256\b"),
+    # ---------------- Python: PyNaCl, python-ecdsa, paramiko ----------------
+    _r("py-nacl-sign", "eddsa", HIGH, r"\bnacl\.signing\.(?:SigningKey|VerifyKey)\b",
+       param="Ed25519"),
+    _r("py-nacl-box", "x25519", HIGH, r"\bnacl\.public\.(?:PrivateKey|PublicKey|Box|SealedBox)\b",
+       param="X25519"),
+    _r("py-ecdsa-lib", "ecdsa", HIGH,
+       r"\b(?:SigningKey|VerifyingKey)\.(?:generate|from_string|from_pem|from_der)\s*\("
+       r"[^)\n]*\bcurve\s*=\s*(?:\w+\.)?(NIST(?:256|384|521)p|SECP256k1)"),
+    _r("py-paramiko-rsa", "rsa-sign", HIGH,
+       r"\bRSAKey\.(?:generate|from_private_key(?:_file)?)\s*\(|\bRSAKey\s*\(", True),
+    _r("py-paramiko-ecdsa", "ecdsa", HIGH,
+       r"\bECDSAKey\.(?:generate|from_private_key(?:_file)?)\s*\(|\bECDSAKey\s*\("),
+    _r("py-paramiko-ed25519", "eddsa", HIGH,
+       r"\bEd25519Key\.(?:from_private_key(?:_file)?)\s*\(|\bEd25519Key\s*\("),
+    _r("py-paramiko-dss", "dsa", HIGH,
+       r"\bDSSKey\.(?:generate|from_private_key(?:_file)?)\s*\(|\bDSSKey\s*\("),
+    # ---------------- JavaScript libraries ----------------
+    _r("js-forge-rsa", "rsa", HIGH, r"\bpki\.rsa\.generateKeyPair\s*\(", True),
+    _r("js-forge-ed25519", "eddsa", HIGH, r"\bpki\.ed25519\.\w+\s*\("),
+    _r("js-elliptic", "ec", HIGH, r"\bnew\s+(?:\w+\.)?[eE][cC]\(\s*['\"](secp256k1|p256|p384|p521)['\"]"),
+    _r("js-elliptic-eddsa", "eddsa", HIGH, r"\bnew\s+(?:\w+\.)?EdDSA\(\s*['\"]ed25519['\"]"),
+    _r("js-tweetnacl-sign", "eddsa", HIGH,
+       r"\bnacl\.sign(?:\.keyPair(?:\.fromSeed|\.fromSecretKey)?|\.detached(?:\.verify)?|\.open)?"
+       r"\s*\(", param="Ed25519"),
+    _r("js-tweetnacl-box", "x25519", HIGH,
+       r"\bnacl\.(?:box(?:\.keyPair|\.before|\.open)?|scalarMult(?:\.base)?)\s*\(",
+       param="X25519"),
+    _r("js-noble-ec", "ec", HIGH,
+       r"\b(secp256k1|p256|p384|p521)\.(?:sign|verify|getPublicKey|getSharedSecret|keygen)\s*\("),
+    _r("js-noble-ed25519", "eddsa", HIGH,
+       r"\bed25519\.(?:sign|verify|getPublicKey|keygen)\s*\("),
+    _r("js-noble-x25519", "x25519", HIGH,
+       r"\bx25519\.(?:getSharedSecret|getPublicKey|scalarMult|keygen)\s*\("),
+    # ---------------- Swift / Apple ----------------
+    _r("swift-ec-sign", "ecdsa", HIGH, r"\b(P256|P384|P521)\.Signing\b"),
+    _r("swift-ec-kex", "ecdh", HIGH, r"\b(P256|P384|P521)\.KeyAgreement\b"),
+    _r("swift-curve25519-sign", "eddsa", HIGH, r"\bCurve25519\.Signing\b"),
+    _r("swift-curve25519-kex", "x25519", HIGH, r"\bCurve25519\.KeyAgreement\b"),
+    _r("apple-seckey-rsa", "rsa", HIGH, r"\bkSecAttrKeyTypeRSA\b", True),
+    _r("apple-seckey-ec", "ec", HIGH, r"\bkSecAttrKeyTypeEC(?:SECPrimeRandom)?\b"),
+    # ---------------- Bouncy Castle (Java, C#) ----------------
+    _r("bc-rsa", "rsa", HIGH,
+       r"\bRSAKeyPairGenerator\b|\bRSAKeyGenerationParameters\b|\bRSA(?:Blinded)?Engine\b", True),
+    _r("bc-ec", "ec", HIGH, r"\bECKeyPairGenerator\b|\bECKeyGenerationParameters\b"),
+    _r("bc-ecdsa", "ecdsa", HIGH, r"\bECDSASigner\b"),
+    _r("bc-ecdh", "ecdh", HIGH, r"\bECDHC?BasicAgreement\b"),
+    _r("bc-eddsa", "eddsa", HIGH,
+       r"\bEd(?:25519|448)(?:Signer|KeyPairGenerator|PrivateKeyParameters|PublicKeyParameters)\b"),
+    _r("bc-x25519", "x25519", HIGH,
+       r"\bX(?:25519|448)(?:Agreement|KeyPairGenerator|PrivateKeyParameters|PublicKeyParameters)\b"),
+    # ---------------- Command lines (shell scripts, Dockerfiles, CI files) ----------------
+    _r("cli-openssl-genrsa", "rsa", HIGH, r"\bopenssl\s+genrsa\b", True),
+    _r("cli-openssl-newkey-rsa", "rsa", HIGH, r"-newkey\s+rsa:(\d+)"),
+    _r("cli-openssl-newkey-ec", "ec", HIGH, r"-newkey\s+ec\b", True),
+    _r("cli-openssl-algorithm-rsa", "rsa", HIGH, r"-algorithm\s+RSA(?:-PSS)?\b", True, flags=I),
+    _r("cli-openssl-algorithm-ec", "ec", HIGH, r"-algorithm\s+EC\b", True, flags=I),
+    _r("cli-openssl-algorithm-eddsa", "eddsa", HIGH, r"-algorithm\s+ED(?:25519|448)\b", flags=I),
+    _r("cli-openssl-algorithm-xdh", "x25519", HIGH, r"-algorithm\s+X(?:25519|448)\b", flags=I),
+    _r("cli-openssl-ecparam", "ec", HIGH, r"\bopenssl\s+ecparam\b", True),
+    _r("cli-openssl-dhparam", "dh", HIGH, r"\bopenssl\s+dhparam\b", True),
+    _r("cli-openssl-dsa", "dsa", HIGH, r"\bopenssl\s+(?:dsaparam|gendsa)\b", True),
+    _r("cli-ssh-keygen-rsa", "rsa-sign", HIGH, r"\bssh-keygen\b[^\n|;&]*?-t\s*rsa\b", True),
+    _r("cli-ssh-keygen-ecdsa", "ecdsa", HIGH, r"\bssh-keygen\b[^\n|;&]*?-t\s*ecdsa\b"),
+    _r("cli-ssh-keygen-ed25519", "eddsa", HIGH, r"\bssh-keygen\b[^\n|;&]*?-t\s*ed25519\b"),
+    _r("cli-ssh-keygen-dsa", "dsa", HIGH, r"\bssh-keygen\b[^\n|;&]*?-t\s*dsa\b"),
+    # ---------------- Infrastructure as code and key settings ----------------
+    _r("cfg-key-rsa", "rsa", MEDIUM,
+       r"\b(?:algorithm|key_?algorithm|key_?type)[\"']?\s*[:=]\s*[\"']?RSA\b", True, flags=I),
+    _r("cfg-key-ecdsa", "ecdsa", MEDIUM,
+       r"\b(?:algorithm|key_?algorithm|key_?type)[\"']?\s*[:=]\s*[\"']?ECDSA\b", True, flags=I),
+    _r("cfg-key-ec", "ec", MEDIUM,
+       r"\b(?:algorithm|key_?algorithm|key_?type)[\"']?\s*[:=]\s*[\"']?EC\b", True, flags=I),
+    _r("cfg-key-eddsa", "eddsa", MEDIUM,
+       r"\b(?:algorithm|key_?algorithm|key_?type)[\"']?\s*[:=]\s*[\"']?Ed(?:25519|448|DSA)\b",
+       flags=I),
+    _r("kms-rsa", "rsa", MEDIUM, r"\bRSA_(2048|3072|4096)\b"),
+    _r("kms-ecc", "ec", MEDIUM, r"\bECC_NIST_P(256|384|521)\b"),
+    _r("kms-ecc-k1", "ec", MEDIUM, r"\bECC_SECG_P256K1\b", param="secp256k1"),
     # ---------------- Named curves anywhere ----------------
     _r("curve-name", "ec", MEDIUM,
        r"(?<![A-Za-z0-9])(prime256v1|secp(?:224|256|384|521)r1|secp256k1"
@@ -294,14 +377,15 @@ PREFILTER = re.compile(
     r"rsa|ec\.|ecd|ecc|elliptic|dsa|25519|448|diffie|dh[._(:\"']|_DH|DHE|::DH|KEYTYPE|"
     r"getInstance|generateKeyPair|[\"'][EPR]S\d{3}|secp|prime256|nistp|P-\d{3}|[pk]256::|"
     r"p384::|p521::|kem|kyber|dilithium|sphincs|falcon|xmss|lms|sntrup|padding\.|pkcs1|"
-    r"oaep|pss\.|publicEncrypt|privateDecrypt|BEGIN ", re.I)
+    r"oaep|pss\.|publicEncrypt|privateDecrypt|BEGIN |nacl|openssl|keygen|algorithm|key_?type|"
+    r"kSecAttr|ECKeyPair|\bEC\(|p(?:256|384|521)\.|SigningKey|VerifyingKey", re.I)
 
 
 def param_for(rule: Rule, match: "re.Match[str]") -> Optional[str]:
     """Parameter (curve or parameter set) carried by the match itself, if any."""
     group = match.group(1) if match.re.groups else None
     if not group:
-        return None
+        return rule.param
     family = ALGORITHMS[rule.algo].family
     if family == "ec":
         return normalize_curve(group)

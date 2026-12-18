@@ -1,0 +1,8 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+spec:
+  privateKey:
+    algorithm: RSA      # expect: RSA-2048/config
+    size: 2048
+  usages:
+    - digital signature

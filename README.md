@@ -62,6 +62,7 @@ python3 -m shorlint ...   # or run it straight from this folder
 ```
 shorlint scan [PATH]                              # readable summary of a folder or file
 shorlint scan https://github.com/org/repo.git     # clone to a temp folder, scan, clean up
+shorlint scan src deploy/nginx.conf               # several folders or files at once
 shorlint scan . --skip-tests                      # production code only
 shorlint scan . --all                             # list every reference line too
 shorlint scan . -f cbom  -o cbom.json             # CycloneDX 1.6 CBOM
@@ -96,12 +97,43 @@ Existing uses stay visible in the report but only a newly added one breaks the b
 Findings are matched by file, algorithm and the line's text, so moving code up or down
 does not make it "new".
 
+### As a GitHub Action
+
+```yaml
+- uses: actions/checkout@v5
+- uses: aravindh-nanjaiya-latha/shorlint@main
+  with:
+    fail-on: vulnerable                 # none | hndl | vulnerable
+    baseline: shorlint-baseline.json    # optional
+    sarif: shorlint.sarif               # optional, for upload to code scanning
+    args: --skip-tests                  # optional extra options
+```
+
+### As a pre-commit hook
+
+```yaml
+repos:
+  - repo: https://github.com/aravindh-nanjaiya-latha/shorlint
+    rev: main
+    hooks:
+      - id: shorlint
+```
+
+The hook scans only the files in the commit and blocks it if one of them uses a
+quantum-vulnerable algorithm. Add `args: [--baseline, shorlint-baseline.json]` to allow
+what is already there.
+
 ## What it finds
 
 - **API calls** in Python, Go, Java/Kotlin, JavaScript/TypeScript, C/C++ (OpenSSL), Rust,
-  C#, Ruby and PHP, with the key size or curve when it is nearby.
+  C#, Swift, Ruby and PHP, with the key size or curve when it is nearby. Beyond the
+  standard libraries this covers Bouncy Castle, PyNaCl, python-ecdsa, paramiko,
+  node-forge, elliptic, tweetnacl, noble and Apple's CryptoKit and Security framework.
+- **Command lines** in shell scripts, Dockerfiles and CI files: `openssl genrsa`,
+  `openssl req -newkey rsa:4096`, `openssl ecparam`, `ssh-keygen -t rsa -b 4096` and so on.
 - **Configuration**: TLS cipher suites, SSH key-exchange and host-key algorithms, JWT/JOSE
-  algorithm names, named curves.
+  algorithm names, named curves, and key settings in Terraform, cert-manager and AWS KMS
+  (`algorithm = "RSA"`, `ECC_NIST_P256`).
 - **Key material**: PEM certificates and keys, binary DER files and OpenSSH public keys.
   The certificate or key is parsed, so an RSA certificate is reported as `RSA-2048`, not
   just "RSA".
@@ -156,11 +188,40 @@ This is a pattern-based scanner, not a compiler.
   hit.
 - It sees source, not binaries or dependencies. Cryptography inside a library you call is
   not counted unless the library's source is in the tree.
-- Comment detection is line-based. Python docstrings are skipped, but text inside other
-  multi-line strings or `/* ... */` blocks without leading `*` can match.
+- Comment detection is line-based. Whole-line comments, Python docstrings and `/* ... */`
+  blocks are skipped, but a comment at the end of a code line, or text inside another
+  multi-line string, can match.
+- When a key is created without a size on the same line, the size is looked for on the
+  next three lines. An unrelated number such as 2048 there would be picked up.
 - Symmetric ciphers and hashes (AES, SHA-2) are out of scope. They are weakened, not
   broken, by quantum attacks.
 - Encrypted private keys are reported by type only, since the contents cannot be read.
+
+## Accuracy
+
+`tests/corpus` holds small labelled files in Python, Go, Java, TypeScript, Swift, shell,
+Terraform, YAML and server configuration. Every line that must be reported carries an
+`expect: LABEL/kind` comment and every other line must stay silent. The test suite checks
+all of it on each run: currently 53 expected hits and 81 lines that must not be flagged,
+with no misses and no false hits.
+
+That is a regression check on cases the rules were written for, not a measurement on
+unseen code. On real repositories expect some noise, mostly from the limits listed above.
+
+## Related tools
+
+- [cbomkit/sonar-cryptography](https://github.com/cbomkit/sonar-cryptography) and
+  [cbomkit](https://github.com/cbomkit/cbomkit) analyse Java and Python with real language
+  parsers, so they are more precise on those languages. They need a SonarQube server or a
+  Docker stack.
+- [angga-22/pqinv](https://github.com/angga-22/pqinv) and
+  [cagataycode/pqinventory](https://github.com/cagataycode/pqinventory) are Go tools that
+  also probe live systems: TLS and SSH endpoints, identity-provider metadata, key files on
+  a machine.
+
+`shorlint` only reads source trees. It is aimed at the first pass: one command with no
+install beyond Python, many languages and configuration formats at once, and a report
+that separates real uses from places that merely name a key type.
 
 ## Development
 
@@ -176,7 +237,8 @@ python3 -m unittest discover -s tests
 | `shorlint/report.py` | Text, JSON, CBOM and SARIF output. |
 | `shorlint/cli.py` | Command line. |
 
-To add a rule, add a line to `RULES` in `rules.py` and a case to `RuleTests.CASES`.
+To add a rule, add a line to `RULES` in `rules.py` and a labelled line to a file in
+`tests/corpus`.
 
 CI (`.github/workflows/tests.yml`) runs the tests on Linux, macOS and Windows.
 

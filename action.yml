@@ -1,0 +1,55 @@
+name: shorlint
+description: Inventory quantum-vulnerable cryptography in a repository and optionally fail the job.
+branding:
+  icon: shield
+  color: purple
+inputs:
+  path:
+    description: Directory or file to scan.
+    default: "."
+  fail-on:
+    description: "none, hndl (key exchange and encryption only) or vulnerable."
+    default: none
+  baseline:
+    description: Path to an earlier `-f json` report. Findings already in it do not fail the job.
+    default: ""
+  sarif:
+    description: If set, also write a SARIF report to this path (for upload to code scanning).
+    default: ""
+  args:
+    description: Extra command-line options, for example `--skip-tests`.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.x"
+    - name: Install shorlint
+      shell: bash
+      run: python -m pip install --quiet "$GITHUB_ACTION_PATH"
+    - name: Write SARIF report
+      if: inputs.sarif != ''
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        SARIF: ${{ inputs.sarif }}
+        BASELINE: ${{ inputs.baseline }}
+        EXTRA: ${{ inputs.args }}
+      run: |
+        set -- scan "$SCAN_PATH" -f sarif -o "$SARIF"
+        if [ -n "$BASELINE" ]; then set -- "$@" --baseline "$BASELINE"; fi
+        # shellcheck disable=SC2086
+        shorlint "$@" $EXTRA
+    - name: Scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        BASELINE: ${{ inputs.baseline }}
+        EXTRA: ${{ inputs.args }}
+      run: |
+        set -- scan "$SCAN_PATH" --fail-on "$FAIL_ON"
+        if [ -n "$BASELINE" ]; then set -- "$@" --baseline "$BASELINE"; fi
+        # shellcheck disable=SC2086
+        shorlint "$@" $EXTRA

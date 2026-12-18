@@ -15,14 +15,17 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.9", "3.13"]
+        python: ["3.10", "3.14"]
         include:
-          - { os: ubuntu-latest, python: "3.10" }
+          # Python 3.9 is no longer offered on the newest Ubuntu image.
+          - { os: windows-latest, python: "3.9" }
+          - { os: macos-latest, python: "3.9" }
           - { os: ubuntu-latest, python: "3.11" }
           - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.13" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Unit tests
@@ -31,4 +34,28 @@ jobs:
         run: |
           python -m pip install .
           shorlint --version
-          shorlint scan . --fail-on vulnerable
+          shorlint scan . --skip-tests --fail-on vulnerable
+
+  action:
+    # Exercises action.yml the way a user of the action would.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Clean tree passes
+        uses: ./
+        with:
+          fail-on: vulnerable
+          args: --skip-tests
+          sarif: shorlint.sarif
+      - name: Corpus must be flagged
+        id: corpus
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/corpus
+          fail-on: vulnerable
+      - name: Check the corpus run failed
+        if: steps.corpus.outcome != 'failure'
+        run: |
+          echo "expected the corpus scan to fail"
+          exit 1

@@ -15,7 +15,7 @@ from typing import List, Optional
 from . import __version__
 from .report import FORMATS, to_text
 from .rules import ALGORITHMS, RULES
-from .scanner import apply_baseline, scan
+from .scanner import apply_baseline, scan, scan_paths
 
 
 GIT_URL = re.compile(r"(?:https?|ssh|git|file)://|git@[\w.-]+:")
@@ -59,8 +59,8 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command")
 
     s = sub.add_parser("scan", help="scan a directory or file")
-    s.add_argument("path", nargs="?", default=".",
-                   help="directory, file or git URL (default: .)")
+    s.add_argument("path", nargs="*", default=["."],
+                   help="directories or files, or one git URL (default: .)")
     s.add_argument("-f", "--format", choices=sorted(FORMATS), default="text")
     s.add_argument("-o", "--output", help="write the report to this file instead of stdout")
     s.add_argument("--min-confidence", choices=["low", "medium", "high"], default="medium",
@@ -113,16 +113,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                    include_docs=args.include_docs, include_vendored=args.include_vendored,
                    min_confidence=args.min_confidence, include_comments=args.include_comments,
                    skip_tests=args.skip_tests)
-    if GIT_URL.match(args.path):
-        result, error = _scan_git(args.path, options)
+    if any(GIT_URL.match(p) for p in args.path):
+        if len(args.path) != 1:
+            print("shorlint: a git URL cannot be combined with other paths", file=sys.stderr)
+            return 2
+        result, error = _scan_git(args.path[0], options)
         if result is None:
             print("shorlint: git clone failed: %s" % error, file=sys.stderr)
             return 2
-    elif not os.path.exists(args.path):
-        print("shorlint: no such file or directory: %s" % args.path, file=sys.stderr)
-        return 2
     else:
-        result = scan(args.path, **options)
+        missing = [p for p in args.path if not os.path.exists(p)]
+        if missing:
+            print("shorlint: no such file or directory: %s" % missing[0], file=sys.stderr)
+            return 2
+        result = scan_paths(args.path, **options)
     if args.baseline:
         try:
             with open(args.baseline, encoding="utf-8") as fh:

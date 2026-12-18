@@ -1,0 +1,7 @@
+- id: shorlint
+  name: shorlint (quantum-vulnerable cryptography)
+  description: Fail the commit when a changed file uses RSA, ECDSA, ECDH or similar.
+  entry: shorlint scan --fail-on vulnerable
+  language: python
+  types: [text]
+  require_serial: true

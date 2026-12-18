@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shorlint"
-version = "0.2.0"
+version = "0.3.0"
 description = "Inventory quantum-vulnerable cryptography in code and export a CycloneDX CBOM"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -26,6 +26,11 @@ classifiers = [
     "Topic :: Security :: Cryptography",
 ]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/aravindh-nanjaiya-latha/shorlint"
+Issues = "https://github.com/aravindh-nanjaiya-latha/shorlint/issues"
+Changelog = "https://github.com/aravindh-nanjaiya-latha/shorlint/blob/main/CHANGELOG.md"
 
 [project.scripts]
 shorlint = "shorlint.cli:main"
